@@ -46,8 +46,9 @@ class MainActivity : Activity() {
     private lateinit var presetScroll: HorizontalScrollView
     private var activePreset = "Personnalisé"
 
+    private var listeningTest: ListeningTest? = null
     private var screenMode = ""
-    private fun modeToken() = "${prefs.getBoolean("faithful", true)}:${prefs.getBoolean("player_sessions", false)}"
+    private fun modeToken() = "${prefs.engineMode()}:${prefs.getBoolean("player_sessions", false)}"
     private var bound = false
     private val connection = object : ServiceConnection {
         override fun onServiceConnected(name: ComponentName, binder: IBinder) {
@@ -70,6 +71,7 @@ class MainActivity : Activity() {
             initEffects(); buildScreen(); power.requestFocus()
         }
         override fun onServiceDisconnected(name: ComponentName) {
+            listeningTest?.stop(); listeningTest = null
             audioService = null; eq = null; bass = null; virtualizer = null
             initEffects(); buildScreen()
         }
@@ -158,15 +160,17 @@ class MainActivity : Activity() {
         mainScroll.addView(body)
         val modes = row()
         body.addView(modes)
-        addButton(modes, if (prefs.getBoolean("faithful", true)) "Moteur : fidèle" else "Moteur : compatibilité") {
-            prefs.edit().putBoolean("faithful", !prefs.getBoolean("faithful", true)).apply()
-        }
+        addButton(modes, "Moteur : ${prefs.engineMode().title}") { selectEngine() }
         addButton(modes, if (prefs.getBoolean("player_sessions", false)) "Portée : lecteurs compatibles" else "Portée : globale (essai)") {
             prefs.edit().putBoolean("player_sessions", !prefs.getBoolean("player_sessions", false)).apply()
         }
+        addButton(modes, "Test volume") { confirmListeningTest() }
         addButton(modes, "Diagnostic / aide") {
             android.app.AlertDialog.Builder(this).setTitle("Mi Box • diagnostic audio")
-                .setMessage((audioService?.status() ?: "Service non connecté") + "\n\nGlobal : Android ne garantit pas toutes les applications. Lecteurs compatibles : relancer la lecture après sélection ; seuls ceux annonçant leur session peuvent être traités. Pas de double traitement global + session.\n\nFidèle : essaie DynamicsProcessing (Android 9+), sans compression/limiteur configurés, gain d'entrée fixe 0 dB. BassBoost et surround matériel suspendus pour isoler l'EQ. Si refusé : retour au moteur Android, avec compensation possible.\n\nCommencer par Plat et +1 à +3 dB sur une bande. Les bandes couvrent une plage, pas une fréquence isolée. De forts boosts peuvent saturer : aucune compensation automatique de volume n'est ajoutée.\n\nEssayer une sortie PCM/stéréo ; désactiver le passthrough et les autres traitements audio pour comparer. Aucun APK ordinaire ne peut garantir tous les flux de la box.")
+                .setMessage((audioService?.diagnostic() ?: "Service non connecté") +
+                    "\n\nPrécis : les bandes ont une meilleure séparation dans le grave. Si le son est en retard, choisir Vidéo. Si les crêtes font baisser le son, essayer Réserve : entrée constante à −6 dB, même à plat." +
+                    "\n\nAndroid stable : les gains affichés sont relatifs à une courbe de départ atténuée. Le niveau de départ peut être plus bas. Compatibilité : le pilote peut réduire le niveau général." +
+                    "\n\nSortie conseillée : PCM stéréo. Le mode global peut être ignoré par certaines applications. En mode lecteurs, relancer la lecture dans une application qui annonce sa session.")
                 .setPositiveButton("OK", null).show()
         }
         val spectrum = SpectrumView(this)
@@ -176,7 +180,9 @@ class MainActivity : Activity() {
         val eqHeader = row()
         eqPanel.addView(eqHeader)
         eqHeader.addView(section("Égaliseur graphique"), LinearLayout.LayoutParams(0, -2, 1f))
-        eqHeader.addView(text("$count bandes • ${if (eq?.linear == true) "−12 à +6 dB" else "plage matérielle"}", 13f, muted))
+        val range = if (count == 0) "aucun moteur" else "${bandMin / 100} à +${bandMax / 100} dB" +
+            if ((eq?.fixedMargin ?: 0) > 0) " relatifs" else ""
+        eqHeader.addView(text("$count bandes • $range", 13f, muted))
         eqPanel.addView(text("OK : régler / valider  •  En navigation : ↑ alimentation, ↓ profils  •  Courbe décorative", 12f, muted))
         val horizontal = HorizontalScrollView(this).apply { isHorizontalScrollBarEnabled = true; isFillViewport = true }
         eqPanel.addView(horizontal, LinearLayout.LayoutParams(-1, dp(224)))
@@ -196,7 +202,7 @@ class MainActivity : Activity() {
             band.nextFocusUpId = power.id
             band.nextFocusDownId = presetBox.getChildAt(i.coerceAtMost(presetBox.childCount - 1)).id
         }
-        body.addView(text(if (prefs.getBoolean("faithful", true)) "MODE FIDÈLE : BassBoost / surround suspendus pour isoler l’EQ" else "EFFETS SONORES — peuvent modifier la dynamique", 13f, muted))
+        body.addView(text(if (prefs.engineMode() != EngineMode.LEGACY) "BassBoost et surround désactivés • disponibles en mode Compatibilité" else "EFFETS SONORES — peuvent modifier la dynamique", 13f, muted))
         val effects = row()
         body.addView(effects)
         effects.addView(effectPanel("BASSES", "Bass Boost", "bass", 0xff8d6bff.toInt(), runCatching { bass?.strengthSupported == true }.getOrDefault(false)) { v ->
@@ -212,6 +218,39 @@ class MainActivity : Activity() {
         footer.addView(text("Sauvegarde automatique • Retour : écran fermé, service maintenu", 12f, muted))
     }
 
+    private fun selectEngine() {
+        val modes = EngineMode.entries
+        val choices = modes.map { mode ->
+            val detail = when (mode) {
+                EngineMode.PRECISE -> "Graves séparés, entrée 0 dB"
+                EngineMode.VIDEO -> "Retard réduit, entrée 0 dB"
+                EngineMode.SAFE -> "Entrée fixe −6 dB, pour les crêtes"
+                EngineMode.FIXED -> "Gains relatifs, base atténuée"
+                EngineMode.LEGACY -> "Basses et surround, volume variable"
+            }
+            "${mode.title}  •  $detail"
+        }.toTypedArray()
+        android.app.AlertDialog.Builder(this).setTitle("Moteur audio")
+            .setSingleChoiceItems(choices, modes.indexOf(prefs.engineMode())) { dialog, index ->
+                dialog.dismiss()
+                prefs.edit().putString("engine_mode", modes[index].name).apply()
+            }.setNegativeButton("Annuler", null).show()
+    }
+
+    private fun confirmListeningTest() {
+        val service = audioService
+        val engine = eq
+        if (service == null || engine == null || engine.session != 0 || !enabled) {
+            Toast.makeText(this, "Activer l’EQ et la portée globale pour ce test", Toast.LENGTH_LONG).show()
+            return
+        }
+        android.app.AlertDialog.Builder(this).setTitle("Test du volume • 18 secondes")
+            .setMessage("Mets la musique en pause. Un son doux à 1 kHz doit rester stable quand les graves montent et descendent. Il doit baisser à la dernière étape. Les réglages sont restaurés à la fin.")
+            .setPositiveButton("Écouter") { _, _ ->
+                listeningTest = ListeningTest(this, service, engine).also { it.start() }
+            }.setNegativeButton("Annuler", null).show()
+    }
+
     private fun renderBands() {
         eqStrip.removeAllViews()
         if (count == 0) {
@@ -224,9 +263,8 @@ class MainActivity : Activity() {
             val band = i
             val view = BandSlider(this, caption, values[i], bandMin, bandMax, palette[i * palette.size / count]) { new ->
                 values[band] = new
-                prefs.edit().putInt(eq?.gainKeys?.get(band) ?: "band_$band", new).apply()
                 activePreset = "Personnalisé"
-                prefs.edit().putString("preset", activePreset).apply()
+                prefs.edit().putInt(eq?.gainKeys?.get(band) ?: "band_$band", new).putString("preset", activePreset).apply()
             }
             view.id = View.generateViewId()
             view.nextFocusUpId = power.id
@@ -239,7 +277,7 @@ class MainActivity : Activity() {
 
     private fun applyPreset(name: String) {
         activePreset = name
-        prefs.edit().putString("preset", name).apply()
+        val editor = prefs.edit().putString("preset", name)
         val gains = when (name) {
             "Basses +" -> intArrayOf(700, 650, 500, 300, 100, 0, 0, 0, 0, 0)
             "Aigus +" -> intArrayOf(0, 0, 0, 0, 0, 0, 100, 350, 550, 650)
@@ -255,8 +293,9 @@ class MainActivity : Activity() {
             val frequency = runCatching { eq?.getCenterFreq(i.toShort())?.div(1000f) ?: 1000f }.getOrDefault(1000f)
             val value = EqMath.gainAt(frequency, gains).coerceIn(bandMin, bandMax)
             values[i] = value
-            prefs.edit().putInt(eq?.gainKeys?.get(i) ?: "band_$i", value).apply()
+            editor.putInt(eq?.gainKeys?.get(i) ?: "band_$i", value)
         }
+        editor.apply()
         renderBands()
         Toast.makeText(this, "Profil : $name", Toast.LENGTH_SHORT).show()
     }
@@ -285,6 +324,11 @@ class MainActivity : Activity() {
             update()
         }.isEnabled = available
         return p
+    }
+
+    override fun onPause() {
+        listeningTest?.stop(); listeningTest = null
+        super.onPause()
     }
 
     override fun onDestroy() {

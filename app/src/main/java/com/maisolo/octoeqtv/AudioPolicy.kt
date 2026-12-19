@@ -1,10 +1,66 @@
 package com.maisolo.octoeqtv
 
+enum class EngineMode(val title: String) {
+    PRECISE("Précis"),
+    VIDEO("Vidéo"),
+    SAFE("Réserve"),
+    FIXED("Android stable"),
+    LEGACY("Compatibilité");
+
+    companion object {
+        fun from(saved: String?, faithful: Boolean): EngineMode =
+            entries.firstOrNull { it.name == saved } ?: if (faithful) PRECISE else LEGACY
+    }
+}
+
 /** No normalization, no dependence on the loudest band, no system-volume writes. */
 object AudioPolicy {
     val centers = intArrayOf(31, 62, 125, 250, 500, 1000, 2000, 4000, 8000, 16000)
     val cutoffs = floatArrayOf(44f, 88f, 177f, 354f, 707f, 1414f, 2828f, 5657f, 11314f, 24000f)
-    fun key(linear: Boolean, band: Int) = if (linear) "linear_band_$band" else "band_$band"
+    // 50 ms requests 4096 samples on AOSP at 44.1/48 kHz (previous default: 512).
+    const val PRECISE_FRAME_MS = 50f
+    const val VIDEO_FRAME_MS = 24f
+    const val SHORT_FRAME_MS = 10f
+    const val SAFE_INPUT_DB = -6f
+    const val MIN_LEVEL = -1200
+    const val MAX_LEVEL = 600
+
+    /** LVM counts positive native gains towards a master cut. Reserve the SAME margin
+     * at flat, during boosts and during cuts. Never subtract max(curve) or its average. */
+    class CutOnly(minNative: Int, maxNative: Int) {
+        init { require(minNative <= -200 && maxNative >= 0) }
+        val margin = minOf(300, (-minNative / 200) * 100)
+        val min = maxOf(MIN_LEVEL, minNative + margin)
+        val max = margin
+        fun nativeLevel(requested: Int) = requested.coerceIn(min, max) - margin
+    }
+
+    /** Repair only measured input drift. Never chase an uncooperative driver in a loop. */
+    fun checkInput(channels: Int, target: Float, read: (Int) -> Float, restore: (Float) -> Unit): Boolean {
+        require(channels in 1..32)
+        fun stable() = (0 until channels).all { kotlin.math.abs(read(it) - target) < 0.01f }
+        if (stable()) return false
+        restore(target)
+        check(stable()) { "Gain d’entrée non stable" }
+        return true
+    }
+
+    /** Strength writes can make an Android bundle re-evaluate its volume correction. */
+    class Strength {
+        private var last: Int? = null
+        fun apply(value: Int, write: (Short) -> Unit) {
+            if (value == last) return
+            write(value.toShort())
+            last = value
+        }
+        fun invalidate() { last = null }
+    }
+
+    fun key(linear: Boolean, band: Int, fixed: Boolean = false) = when {
+        linear -> "linear_band_$band"
+        fixed -> "fixed_band_$band"
+        else -> "band_$band"
+    }
     fun mapCurve(sourceHz: IntArray, gains: IntArray, targetHz: IntArray, min: Int, max: Int): IntArray {
         require(sourceHz.isNotEmpty() && sourceHz.size == gains.size)
         require(sourceHz.all { it > 0 } && sourceHz.asList().zipWithNext().all { it.first < it.second })

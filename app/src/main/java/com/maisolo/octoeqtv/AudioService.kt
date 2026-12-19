@@ -6,11 +6,17 @@ import android.media.audiofx.*
 import android.os.*
 import androidx.core.content.ContextCompat
 
+internal fun SharedPreferences.engineMode() =
+    EngineMode.from(getString("engine_mode", null), getBoolean("faithful", true))
+
 /** Persistent user-started engine. Global and player-session routes are mutually exclusive. */
 @Suppress("DEPRECATION")
 class AudioService : Service(), SharedPreferences.OnSharedPreferenceChangeListener {
     inner class LocalBinder : Binder() { val service get() = this@AudioService }
-    private data class Effects(val eq: EqEngine, val bass: BassBoost?, val surround: Virtualizer?)
+    private class Effects(val eq: EqEngine, val bass: BassBoost?, val surround: Virtualizer?, val fallback: String?) {
+        val bassLevel = AudioPolicy.Strength()
+        val surroundLevel = AudioPolicy.Strength()
+    }
     private val engines = linkedMapOf<Int, Effects>()
     private val sessions = SessionRegistry()
     var eq: EqEngine? = null; private set
@@ -20,8 +26,23 @@ class AudioService : Service(), SharedPreferences.OnSharedPreferenceChangeListen
     private val prefs by lazy { getSharedPreferences("studio", MODE_PRIVATE) }
     private val handler = Handler(Looper.getMainLooper())
     private val update = Runnable { applySettings() }
+    private val settled = Runnable {
+        // One delayed read after the last key event also catches delayed driver changes.
+        if (!stoppedByUser && prefs.getBoolean("enabled", true)) {
+            for (chain in engines.values) {
+                try {
+                    if (chain.eq.hasControl()) chain.eq.checkSettled()
+                } catch (e: RuntimeException) {
+                    applyError = "Session ${chain.eq.session} : gain non vérifié (${e.message?.take(64) ?: e.javaClass.simpleName})"
+                    observer?.invoke()
+                }
+            }
+        }
+    }
     private val binder = LocalBinder()
     private var error: String? = null
+    private var applyError: String? = null
+    private var probeLevels: IntArray? = null
     private var receiverRegistered = false
     private var stoppedByUser = false
     private val receiver = object : BroadcastReceiver() {
@@ -45,8 +66,26 @@ class AudioService : Service(), SharedPreferences.OnSharedPreferenceChangeListen
         val route = if (prefs.getBoolean("player_sessions", false)) "Sessions compatibles : ${engines.size}" else "Global expérimental"
         val engine = eq
         val control = engine?.let { runCatching { if (it.hasControl()) "contrôle acquis" else "contrôle indisponible" }.getOrDefault("contrôle perdu") }
-        return listOfNotNull(route, engine?.label, control, error,
+        return listOfNotNull(route, engine?.label, control, engines.values.firstOrNull()?.fallback, error, applyError,
             if (engine == null && prefs.getBoolean("player_sessions", false)) "Relancer la lecture dans un lecteur compatible" else null).joinToString(" • ")
+    }
+    fun diagnostic() = buildString {
+        append(status())
+        for ((id, effects) in engines) {
+            append("\nSession $id : ${effects.eq.label}\n${effects.eq.diagnostic()}")
+        }
+    }
+    // Temporary global curve for the listening test; never serialize it or alter the user's EQ.
+    fun preview(engine: EqEngine, levels: IntArray): Boolean {
+        if (engine !== eq || engine.session != 0 || stoppedByUser || !prefs.getBoolean("enabled", true)) return false
+        probeLevels = levels
+        applySettings()
+        return applyError == null
+    }
+    fun endPreview() {
+        if (probeLevels == null) return
+        probeLevels = null
+        applySettings()
     }
     override fun onCreate() {
         super.onCreate()
@@ -69,18 +108,26 @@ class AudioService : Service(), SharedPreferences.OnSharedPreferenceChangeListen
         rebuild()
     }
     private fun createEngine(id: Int): Boolean {
-        val faithful = prefs.getBoolean("faithful", true)
-        val (engine, reason) = EqEngine.create(id, faithful)
-        error = reason
+        val mode = prefs.engineMode()
+        val (engine, reason) = EqEngine.create(id, mode)
+        error = if (engine == null) reason else null
         if (engine == null) return false
-        // Faithful mode does not instantiate legacy BassBoost/Virtualizer, even after EQ fallback.
-        val bass = if (!faithful) runCatching { BassBoost(0, id) }.getOrNull() else null
-        val surround = if (!faithful) runCatching { Virtualizer(0, id) }.getOrNull() else null
-        engines[id] = Effects(engine, bass, surround)
+        val bass = if (mode == EngineMode.LEGACY) runCatching { BassBoost(0, id) }.getOrNull() else null
+        val surround = if (mode == EngineMode.LEGACY) runCatching { Virtualizer(0, id) }.getOrNull() else null
+        val chain = Effects(engine, bass, surround, reason)
+        engines[id] = chain
         listOfNotNull(engine.nativeEffect, bass, surround).forEach { effect ->
             effect.setControlStatusListener { _, granted ->
                 handler.post {
-                    if (granted) { engine.invalidate(); applySettings() }
+                    if (engines[id] !== chain) return@post
+                    if (granted) {
+                        when (effect) {
+                            bass -> chain.bassLevel.invalidate()
+                            surround -> chain.surroundLevel.invalidate()
+                            else -> engine.invalidate()
+                        }
+                        applySettings()
+                    }
                     observer?.invoke()
                 }
             }
@@ -90,11 +137,14 @@ class AudioService : Service(), SharedPreferences.OnSharedPreferenceChangeListen
     private fun updatePrimary() { eq = engines.values.firstOrNull()?.eq }
     private fun release(effects: Effects?) {
         effects ?: return
-        runCatching { effects.eq.nativeEffect.setControlStatusListener(null) }
-        listOfNotNull(effects.eq.nativeEffect, effects.bass, effects.surround).forEach { runCatching { it.release() } }
+        listOfNotNull(effects.eq.nativeEffect, effects.bass, effects.surround).forEach {
+            runCatching { it.setControlStatusListener(null) }
+            runCatching { it.release() }
+        }
     }
     private fun rebuild() {
-        engines.values.forEach { release(it) }; engines.clear(); eq = null; error = null
+        probeLevels = null
+        engines.values.forEach { release(it) }; engines.clear(); eq = null; error = null; applyError = null
         // Recreate only known live sessions; never layer session processing over global EQ.
         if (prefs.getBoolean("player_sessions", false)) sessions.ids().forEach { createEngine(it) }
         else { sessions.clear(); createEngine(0) }
@@ -103,6 +153,7 @@ class AudioService : Service(), SharedPreferences.OnSharedPreferenceChangeListen
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         if (intent?.action == "STOP") {
             stoppedByUser = true
+            probeLevels = null
             prefs.edit().putBoolean("enabled", false).apply()
             applySettings(); stopSelf(); return START_NOT_STICKY
         }
@@ -112,14 +163,18 @@ class AudioService : Service(), SharedPreferences.OnSharedPreferenceChangeListen
     }
     override fun onBind(intent: Intent) = binder
     override fun onSharedPreferenceChanged(sharedPreferences: SharedPreferences, key: String?) {
-        if (key == "faithful" || key == "player_sessions") { rebuild(); return }
+        if (key == "engine_mode" || key == "player_sessions") { rebuild(); return }
+        if (key == null || (key != "enabled" && key != "bass" && key != "surround" && key !in eq?.gainKeys.orEmpty())) return
         handler.removeCallbacks(update); handler.postDelayed(update, 16)
         if (key == "enabled") observer?.invoke()
     }
     private fun applySettings() {
         val enabled = prefs.getBoolean("enabled", true) && !stoppedByUser
         val reference = eq ?: return
-        val requested = IntArray(reference.frequencies.size) { prefs.getInt(reference.gainKeys[it], 0) }
+        val requested = probeLevels ?: IntArray(reference.frequencies.size) {
+            prefs.getInt(reference.gainKeys[it], 0).coerceIn(reference.bandLevelRange[0].toInt(), reference.bandLevelRange[1].toInt())
+        }
+        var failure: String? = null
         for (effects in engines.values) {
             val engine = effects.eq
             try {
@@ -127,22 +182,24 @@ class AudioService : Service(), SharedPreferences.OnSharedPreferenceChangeListen
                 val levels = AudioPolicy.mapCurve(reference.frequencies, requested, engine.frequencies, range[0].toInt(), range[1].toInt())
                 engine.apply(levels, enabled)
                 effects.bass?.let {
-                    val strength = prefs.getInt("bass", 0).coerceIn(0, 1000)
-                    if (it.strengthSupported) it.setStrength(strength.toShort())
+                    val strength = if (probeLevels != null) 0 else prefs.getInt("bass", 0).coerceIn(0, 1000)
+                    if (it.strengthSupported) effects.bassLevel.apply(strength, it::setStrength)
                     val wanted = enabled && strength > 0 && it.strengthSupported
                     if (it.enabled != wanted) check(it.setEnabled(wanted) == AudioEffect.SUCCESS)
                 }
                 effects.surround?.let {
-                    val strength = prefs.getInt("surround", 0).coerceIn(0, 1000)
-                    if (it.strengthSupported) it.setStrength(strength.toShort())
+                    val strength = if (probeLevels != null) 0 else prefs.getInt("surround", 0).coerceIn(0, 1000)
+                    if (it.strengthSupported) effects.surroundLevel.apply(strength, it::setStrength)
                     val wanted = enabled && strength > 0 && it.strengthSupported
                     if (it.enabled != wanted) check(it.setEnabled(wanted) == AudioEffect.SUCCESS)
                 }
             } catch (e: RuntimeException) {
-                val message = "Session ${engine.session} : réglage refusé (${e.javaClass.simpleName})"
-                if (error != message) { error = message; observer?.invoke() }
+                failure = "Session ${engine.session} : " + (e.message ?: "réglage refusé (${e.javaClass.simpleName})").take(96)
             }
         }
+        if (failure != applyError) { applyError = failure; observer?.invoke() }
+        handler.removeCallbacks(settled)
+        if (enabled && failure == null) handler.postDelayed(settled, 350)
     }
     override fun onDestroy() {
         observer = null

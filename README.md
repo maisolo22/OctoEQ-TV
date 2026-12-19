@@ -1,21 +1,33 @@
-# OctoEQ TV 0.3.0 — Mi Box : fidélité et compatibilité
+# OctoEQ TV 0.4.0 — réglage indépendant des bandes
 
-Application Android TV indépendante, Android 7/API 24 minimum. Le mode fidèle exige Android 9/API 28 et un effet DynamicsProcessing accepté par le firmware. La compatibilité sonore sur Mi Box réelle reste à vérifier : une API acceptant les réglages ne prouve pas que les autres applications sont effectivement traitées.
+Application Android TV (Android 7/API 24 minimum). **Sur Mi Box, commencer par Précis, portée globale, sortie PCM stéréo.** Le moteur effectivement chargé est affiché sous le titre. L’APK ne peut pas imposer le traitement à toutes les applications.
 
-## Ce qui change
+## Quel mode choisir ?
 
-- Mode **fidèle**, activé par défaut : essaie `DynamicsProcessing` avec un seul pré-EQ de dix bandes, entrée fixe à 0 dB, sans MBC, sans post-EQ ni limiteur configurés. Aucune normalisation suivant la bande la plus forte ; aucun changement du volume système.
-- Chaque mouvement écrit seulement les coefficients modifiés. Le service est l'unique propriétaire des effets : plus de doubles écritures depuis l'écran, ni de réactivation du moteur à chaque mouvement.
-- Le BassBoost et le Virtualizer matériels sont suspendus en mode fidèle, même si DynamicsProcessing est refusé. Ils peuvent eux-mêmes influer sur la dynamique. Pour des basses en mode fidèle, régler les bandes graves ou le profil Basses +.
-- Si DynamicsProcessing est refusé : repli explicite vers `Equalizer`. Le diagnostic affiche la raison et avertit qu'une compensation de volume constructeur reste possible. Le mode **compatibilité** force cet ancien moteur et restitue l'accès aux effets matériels.
-- Les réglages `band_N` de la version 0.2 restent conservés pour le moteur historique. Le nouveau moteur emploie `linear_band_N`, initialement plats : pas de transfert par indice entre cinq bandes matérielles et dix bandes logicielles. Chaque moteur retrouve ses réglages.
-- Deux portées exclusives : globale expérimentale OU sessions de lecteurs compatibles. Jamais les deux à la fois, pour éviter un double EQ.
+| Moteur | Fonctionnement |
+| --- | --- |
+| **Précis** (défaut) | DynamicsProcessing, dix bandes, entrée fixe à 0 dB. Séparation améliorée des graves. |
+| **Vidéo** | Même courbe et même niveau, fenêtre plus courte pour réduire le décalage avec l’image, au prix d’une moindre précision dans les graves. |
+| **Réserve** | Même précision, entrée fixe à −6 dB dès l’activation. À essayer si seules les crêtes fortes déclenchent une baisse. Son de départ volontairement plus faible. |
+| **Android stable** | Equalizer matériel ou logiciel selon l’appareil. Chaque bande démarre avec une atténuation fixe (jusqu’à 3 dB). Les réglages sont relatifs à cette base : +3 dB remonte une bande de −3 à 0 dB. Aucun gain natif positif. |
+| **Compatibilité** | Ancien Equalizer, BassBoost et Virtualizer si disponibles. Le volume peut varier avec les réglages du pilote. |
 
-## Pourquoi augmenter une bande peut faire baisser le reste
+Les trois premiers modes demandent Android 9+ et un moteur DynamicsProcessing compatible. Si la fenêtre est refusée, OctoEQ réessaie avec une fenêtre courte puis utilise **Android stable** en dernier recours. Le mode demandé et le pilote réel peuvent donc différer. Diagnostic / aide indique le pilote, son fournisseur, l’entrée lue et le nombre de corrections quand disponibles.
 
-Le code de la version 0.2.0 n'appelait pas le volume système et n'ajoutait pas de normalisation. En revanche, il utilisait `Equalizer`, `BassBoost` et `Virtualizer` du firmware, réécrivait toutes les bandes et réassignait l'activation à chaque changement. Le moteur AOSP LVM contient notamment une correction de gain général liée aux gains d'EQ : c'est une explication plausible de la baisse entendue, **pas un diagnostic mesuré de la Mi Box**. Le lecteur, la TV ou l'amplificateur peuvent aussi appliquer un traitement dynamique.
+Les réglages Précis, Vidéo et Réserve reprennent la courbe fidèle de la 0.3.0. Une ancienne sélection explicite de Compatibilité est conservée : choisir Précis pour essayer la correction. Android stable possède sa propre courbe, initialement plate relativement à sa marge. Les autres réglages restent enregistrés. L’interface ne change jamais le volume système.
 
-Le nouveau mode vise à éviter cette compensation dans la chaîne configurée par OctoEQ. Aucun contrôle n'est promis sur les traitements ajoutés ailleurs par Xiaomi, le lecteur, la TV ou l'amplificateur. Une bande couvre une plage de fréquences avec une transition ; elle ne modifie pas une unique fréquence sans aucun effet voisin. Sans réduction globale ni limiteur, un boost sur un flux déjà proche de 0 dBFS peut saturer. Commencer par +1 à +3 dB ; plafond du mode fidèle : +6 dB, minimum : −12 dB.
+## Pourquoi une seule bande pouvait faire baisser le reste
+
+- **Repli vers Equalizer** : dans la 0.3.0, le refus de DynamicsProcessing rétablissait les gains positifs de l’ancien Equalizer. Une implémentation Android LVM calcule une réduction **générale** à partir de ces gains, des basses et du surround. En Android stable, le décalage de chaque bande est constant, même à plat ; il ne suit ni le maximum ni la moyenne. Les bandes matérielles se chevauchent et la courbe de départ peut ne pas être parfaitement plate acoustiquement. Ce mode évite ce calcul pour l’EQ LVM de référence, sans garantir le fonctionnement de chaque pilote.
+- **Résolution des graves** : sur le moteur Android de référence, la fenêtre de 10 ms mélangeait notamment 62 et 125 Hz. En Précis la demande est de 50 ms. Pour ±3 dB bande par bande à 48 kHz, l’écart maximal mesuré sur les neuf autres fréquences centrales passe de 2,085 à 0,035 dB. [Méthode, code et limites](ARCHITECTURE_MODES.md). Ce test ne reproduit pas une baisse uniforme et ne mesure pas la Mi Box.
+- **Gain global** : après une modification, OctoEQ contrôle l’entrée déclarée par DynamicsProcessing, immédiatement puis après stabilisation. Si elle dérive, il rétablit uniquement sa consigne fixe. Aucun compresseur, limiteur, normalisation ni effet de basses/surround dans ces modes. Un lecteur, un téléviseur ou un ampli peuvent encore traiter les crêtes en aval. Diminuer une bande bien présente dans le morceau diminue aussi son énergie totale même si les autres restent identiques.
+
+## Test volume sur la box
+
+1. Mettre les lecteurs en pause. Activer l’EQ, choisir **Précis** et **Portée : globale (essai)**. Vérifier le moteur réel dans **Diagnostic / aide**.
+2. Lancer **Test volume → Écouter**. Le son à 1 kHz doit rester stable pendant les cinq premières étapes (plat, graves +3, plat, graves −3, plat), puis baisser à la sixième. Les gains sont limités aux possibilités du matériel. Le test ne modifie pas les réglages sauvegardés. Arrêt automatique après 18 secondes, ou par Retour.
+3. Si la dernière étape ne change rien, le signal peut contourner le moteur global. Si le témoin baisse dès le réglage des graves, comparer **Android stable**. Si le témoin reste stable mais que la musique baisse sur les crêtes, comparer **Réserve** à volume d’écoute comparable, et désactiver les traitements automatiques de la TV ou de l’ampli. Pour une lecture vidéo en retard, essayer **Vidéo**.
+4. Refaire la comparaison dans le lecteur concerné avec ses effets désactivés, un profil Plat et une seule bande modifiée de 1 à 3 dB. Le son témoin utilise la sortie de l’application et ne prouve pas le traitement d’un lecteur tiers.
 
 ## Toutes les applications de la box ?
 
@@ -23,18 +35,10 @@ Le nouveau mode vise à éviter cette compensation dans la chaîne configurée p
 
 - **Portée globale (essai)** : attachement à la session 0. Android déprécie cet usage pour les effets d'insertion ; le firmware peut refuser l'effet ou certains chemins peuvent le contourner.
 - **Lecteurs compatibles** : le service déjà actif écoute les annonces `OPEN_AUDIO_EFFECT_CONTROL_SESSION` / `CLOSE_AUDIO_EFFECT_CONTROL_SESSION`. Relancer la lecture après avoir choisi cette portée. Seuls les lecteurs qui annoncent leur session sont traitables. Aucun scan caché ni accès arbitraire à toutes les sessions. La liste en mémoire est bornée à 16 sessions, les annonces dupliquées sont ignorées, les effets sont libérés à la fermeture de la session.
-- Certains lecteurs n'annoncent rien. Le passthrough/bitstream HDMI et certains chemins offload peuvent contourner le traitement. Essayer une sortie PCM/stéréo. Le mode fidèle est configuré pour la stéréo, pas certifié multicanal.
-- Un traitement réellement maîtrisé requiert le DSP intégré au lecteur (par exemple une intégration explicite dans octoStream), ou un traitement système privilégié / externe sur le trajet audio. Root et intégration octoStream ne sont **pas implémentés**. Root ne garantit pas à lui seul le traitement des flux passthrough.
+- Certains lecteurs n'annoncent rien. Le passthrough/bitstream HDMI et certains chemins offload peuvent contourner le traitement. Essayer une sortie PCM/stéréo. Les essais sur le moteur de référence sont en stéréo.
+- Octo Stream peut filtrer directement ses propres échantillons PCM avant la sortie. Un égaliseur externe n’accède pas au flux décodé de tous les autres lecteurs. Aucune capture/relecture ni modification système.
 
 Le compteur de sessions et le contrôle acquis sont des diagnostics de connexion, pas des preuves acoustiques.
-
-## Essai conseillé sur Mi Box
-
-1. Choisir **Moteur : fidèle** puis **Portée : globale (essai)**. Lire le diagnostic : vérifier que DynamicsProcessing est effectivement sélectionné. Si le repli Equalizer apparaît, la correction de volume peut persister.
-2. Choisir **Plat**, puis démarrer un morceau connu en sortie PCM/stéréo, volume modéré. Comparer une seule bande à 0 puis +2 dB. Désactiver les autres traitements dynamiques disponibles sur le lecteur, la TV ou l'ampli pour isoler la cause.
-3. Si aucun effet : essayer **Portée : lecteurs compatibles**, puis arrêter/relancer la lecture dans l'autre application. Vérifier le compteur. Ne pas superposer les deux portées.
-4. Comparer EQ activé/désactivé, plusieurs morceaux et applications, haut-parleurs, Bluetooth, HDMI PCM et passthrough. Tester aussi fermeture/réouverture de l'écran et arrêt du service.
-5. Pour une vérification objective, utiliser un signal multiton à faible niveau et mesurer la sortie de la box : vérifier le niveau des composantes non modifiées. Les tests CI ne remplacent pas cette mesure et ne certifient pas une baisse de volume résolue sur matériel.
 
 ## Télécommande et sauvegarde
 
@@ -52,6 +56,7 @@ APK de test signé debug : la clé CI peut changer ; une désinstallation de l'a
 
 - [Equalizer : session 0 dépréciée](https://developer.android.com/reference/android/media/audiofx/Equalizer)
 - [Annonces des sessions audio](https://developer.android.com/reference/android/media/audiofx/AudioEffect#ACTION_OPEN_AUDIO_EFFECT_CONTROL_SESSION)
+- [AOSP LVM : réduction globale liée à l’énergie des gains positifs](https://android.googlesource.com/platform/frameworks/av/+/b0bcddb/media/libeffects/lvm/wrapper/Bundle/EffectBundle.cpp#722)
 - [AOSP LVM : EqualizerLimitBandLevels et gainCorrection](https://android.googlesource.com/platform/frameworks/av/+/12834fe289e8173e94f31603fa6d313abe56ad70/media/libeffects/lvm/wrapper/Bundle/EffectBundle.cpp)
 - [Configuration DynamicsProcessing](https://developer.android.com/reference/android/media/audiofx/DynamicsProcessing.Config.Builder)
 - [Bandes et fréquences de coupure](https://developer.android.com/reference/android/media/audiofx/DynamicsProcessing.EqBand)

@@ -22,6 +22,16 @@ jobs:
           gradle-version: '8.11.1'
       - name: Tests, lint and APK
         run: gradle --no-daemon testDebugUnitTest lintDebug assembleDebug
+      - name: Confirm test results
+        run: |
+          python3 - <<'PY'
+          import pathlib, xml.etree.ElementTree as ET
+          reports = pathlib.Path("app/build/test-results/testDebugUnitTest")
+          cases = [case for path in reports.glob("TEST-*.xml") for case in ET.parse(path).iter("testcase")]
+          assert cases and any("StableLevelTest" in case.get("classname", "") for case in cases)
+          assert not any(case.find(tag) is not None for case in cases for tag in ("failure", "error", "skipped"))
+          print(f"Verified {len(cases)} passing tests")
+          PY
       - name: Verify APK signature and manifest
         run: |
           SDK_TOOLS=$(find "$ANDROID_HOME/build-tools" -name apksigner | sort -V | tail -1)
@@ -31,14 +41,14 @@ jobs:
           grep -q LEANBACK_LAUNCHER app/build/outputs/apk/debug/manifest.xml
           grep -q FOREGROUND_SERVICE_SPECIAL_USE app/build/outputs/apk/debug/manifest.xml
           cd app/build/outputs/apk/debug
-          mv app-debug.apk OctoEQ-TV-0.3.0.apk
-          sha256sum OctoEQ-TV-0.3.0.apk > SHA256SUMS
+          mv app-debug.apk OctoEQ-TV-0.4.0.apk
+          sha256sum OctoEQ-TV-0.4.0.apk | tee SHA256SUMS
       - name: Upload APK
         uses: actions/upload-artifact@v4
         with:
-          name: OctoEQ-TV-0.3.0
+          name: OctoEQ-TV-0.4.0
           path: |
-            app/build/outputs/apk/debug/OctoEQ-TV-0.3.0.apk
+            app/build/outputs/apk/debug/OctoEQ-TV-0.4.0.apk
             app/build/outputs/apk/debug/SHA256SUMS
           if-no-files-found: error
       - name: Upload verification reports
@@ -56,12 +66,13 @@ jobs:
     steps:
       - uses: actions/download-artifact@v4
         with:
-          name: OctoEQ-TV-0.3.0
+          name: OctoEQ-TV-0.4.0
           path: apk
       - name: Publish downloadable test APK
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
         run: |
-          TAG="preview-0.3.0-${GITHUB_RUN_NUMBER}"
-          gh release create "$TAG" apk/* --target "$GITHUB_SHA" --prerelease --title "OctoEQ TV 0.3.0 • build ${GITHUB_RUN_NUMBER}" --notes "APK de test signé debug. Mode fidèle DynamicsProcessing sans compression configurée, mises à jour de bandes indépendantes et sessions de lecteurs compatibles. Effets globaux expérimentaux : validation sur TV réelle requise. Signature debug CI non stable entre runners : une désinstallation peut être nécessaire pour remplacer un ancien APK."
+          (cd apk && sha256sum --check SHA256SUMS)
+          TAG="preview-0.4.0-${GITHUB_RUN_NUMBER}"
+          gh release create "$TAG" apk/* --target "$GITHUB_SHA" --prerelease --title "OctoEQ TV 0.4.0 • build ${GITHUB_RUN_NUMBER}" --notes "APK Android TV de test. Choisir Précis, portée globale et Test volume : le son à 1 kHz doit rester stable jusqu’à la dernière étape. Vidéo réduit la latence ; Réserve fixe l’entrée à −6 dB. Si DynamicsProcessing est indisponible, Android stable évite les gains natifs positifs avec une base atténuée. Résultats sur moteur de référence, validation Mi Box nécessaire. Le traitement global dépend de la sortie et du firmware. Signature debug CI variable : désinstaller l’ancienne version peut être nécessaire et effacer ses réglages."

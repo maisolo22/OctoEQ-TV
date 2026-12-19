@@ -33,4 +33,28 @@ class LinearConfigurationTest {
         config.setInputGainAllChannelsTo(-6f)
         LinearConfiguration.validate(config)
     }
+
+    @Test fun frameResolvesLowBandsAndReserveDoesNotFollowEdits() {
+        for (gain in listOf(0f, AudioPolicy.SAFE_INPUT_DB)) {
+            val config = LinearConfiguration.create(inputDb = gain)
+            LinearConfiguration.validate(config, inputDb = gain)
+            for (rate in listOf(44100, 48000)) {
+                val desired = (config.preferredFrameDuration * rate / 1000).toInt()
+                val size = Integer.highestOneBit(desired - 1) * 2
+                assertTrue("AOSP bin width must resolve 31 and 62 Hz", rate.toDouble() / size <= 12.0)
+            }
+            for (value in listOf(3f, -3f, 0f)) {
+                val band = config.getPreEqBandByChannelIndex(0, 1)
+                band.gain = value
+                config.setPreEqBandAllChannelsTo(1, band)
+                for (channel in 0..1) {
+                    assertEquals(gain, config.getInputGainByChannelIndex(channel), 0f)
+                    for (index in AudioPolicy.centers.indices) {
+                        assertEquals(if (index == 1) value else 0f,
+                            config.getPreEqBandByChannelIndex(channel, index).gain, 0f)
+                    }
+                }
+            }
+        }
+    }
 }
