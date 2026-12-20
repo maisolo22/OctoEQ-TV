@@ -8,6 +8,8 @@ import org.robolectric.Shadows.shadowOf
 import org.robolectric.RuntimeEnvironment
 import android.view.KeyEvent
 import android.view.View
+import android.view.ViewGroup
+import android.widget.Button
 import org.junit.Assert.*
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -26,6 +28,35 @@ class TvNavigationTest {
             ComponentName(app, AudioService::class.java), service.get().onBind(Intent()))
     }
     @After fun releaseService() { service.destroy() }
+
+    @Test fun preciseSurroundShortcutAndControlsKeepTheLegacyProfileAndCurve() {
+        val prefs = service.get().getSharedPreferences("studio", 0)
+        prefs.edit().putInt("surround", 600).putInt("linear_band_2", -300).commit()
+        val controller = Robolectric.buildActivity(MainActivity::class.java).setup()
+        fun find(view: View, label: String): Button? {
+            if (view is Button && (view.contentDescription == label || view.text.toString() == label)) return view
+            if (view is ViewGroup) {
+                for (i in 0 until view.childCount) find(view.getChildAt(i), label)?.let { return it }
+            }
+            return null
+        }
+        fun button(label: String) = requireNotNull(find(controller.get().window.decorView, label))
+        val plus = button("Augmenter : SURROUND")
+        assertEquals(plus.id, button("Plat").nextFocusDownId)
+        assertTrue(button("Régler le surround").performClick())
+        assertTrue(plus.isFocused)
+        repeat(3) { plus.performClick() }
+        button("Diminuer : SURROUND").performClick()
+        button("Sortie : Auto").performClick()
+        controller.recreate()
+        assertEquals(200, prefs.getInt("precise_surround", 0))
+        assertEquals("Sortie : Essai TV", button("Sortie : Essai TV").text.toString())
+        button("Couper le surround").performClick()
+        assertEquals(0, prefs.getInt("precise_surround", -1))
+        assertEquals(600, prefs.getInt("surround", 0))
+        assertEquals(-300, prefs.getInt("linear_band_2", 0))
+        controller.pause().stop().destroy()
+    }
 
     @Test fun remoteConfirmsOnReleaseAndBackExitsWithoutChangingGain() {
         val controller = Robolectric.buildActivity(MainActivity::class.java).setup()

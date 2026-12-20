@@ -41,14 +41,14 @@ jobs:
           grep -q LEANBACK_LAUNCHER app/build/outputs/apk/debug/manifest.xml
           grep -q FOREGROUND_SERVICE_SPECIAL_USE app/build/outputs/apk/debug/manifest.xml
           cd app/build/outputs/apk/debug
-          mv app-debug.apk OctoEQ-TV-0.4.0.apk
-          sha256sum OctoEQ-TV-0.4.0.apk | tee SHA256SUMS
+          mv app-debug.apk OctoEQ-TV-0.4.1.apk
+          sha256sum OctoEQ-TV-0.4.1.apk | tee SHA256SUMS
       - name: Upload APK
         uses: actions/upload-artifact@v4
         with:
-          name: OctoEQ-TV-0.4.0
+          name: OctoEQ-TV-0.4.1
           path: |
-            app/build/outputs/apk/debug/OctoEQ-TV-0.4.0.apk
+            app/build/outputs/apk/debug/OctoEQ-TV-0.4.1.apk
             app/build/outputs/apk/debug/SHA256SUMS
           if-no-files-found: error
       - name: Upload verification reports
@@ -66,7 +66,7 @@ jobs:
     steps:
       - uses: actions/download-artifact@v4
         with:
-          name: OctoEQ-TV-0.4.0
+          name: OctoEQ-TV-0.4.1
           path: apk
       - name: Publish downloadable test APK
         env:
@@ -74,5 +74,5 @@ jobs:
           GH_REPO: ${{ github.repository }}
         run: |
           (cd apk && sha256sum --check SHA256SUMS)
-          TAG="preview-0.4.0-${GITHUB_RUN_NUMBER}"
-          gh release create "$TAG" apk/* --target "$GITHUB_SHA" --prerelease --title "OctoEQ TV 0.4.0 • build ${GITHUB_RUN_NUMBER}" --notes "APK Android TV de test. Choisir Précis, portée globale et Test volume : le son à 1 kHz doit rester stable jusqu’à la dernière étape. Vidéo réduit la latence ; Réserve fixe l’entrée à −6 dB. Si DynamicsProcessing est indisponible, Android stable évite les gains natifs positifs avec une base atténuée. Résultats sur moteur de référence, validation Mi Box nécessaire. Le traitement global dépend de la sortie et du firmware. Signature debug CI variable : désinstaller l’ancienne version peut être nécessaire et effacer ses réglages."
+          TAG="preview-0.4.1-${GITHUB_RUN_NUMBER}"
+          gh release create "$TAG" apk/* --target "$GITHUB_SHA" --prerelease --title "OctoEQ TV 0.4.1 • build ${GITHUB_RUN_NUMBER}" --notes "APK Android TV de test. En mode Précis : Surround → + ou −, par pas de 10 %. Auto suit la sortie. Essai TV tente les enceintes puis le traitement binaural si Android le permet. Couper revient à l’EQ seul. La spatialisation peut modifier le volume ; ce n’est pas du 5.1. Signature debug CI variable : si Android refuse la mise à jour, noter ses réglages avant de désinstaller la version précédente."

@@ -13,15 +13,14 @@ internal fun SharedPreferences.engineMode() =
 @Suppress("DEPRECATION")
 class AudioService : Service(), SharedPreferences.OnSharedPreferenceChangeListener {
     inner class LocalBinder : Binder() { val service get() = this@AudioService }
-    private class Effects(val eq: EqEngine, val bass: BassBoost?, val surround: Virtualizer?, val fallback: String?) {
+    private class Effects(val eq: EqEngine, val bass: BassBoost?, val surround: Surround, val fallback: String?) {
         val bassLevel = AudioPolicy.Strength()
-        val surroundLevel = AudioPolicy.Strength()
     }
     private val engines = linkedMapOf<Int, Effects>()
     private val sessions = SessionRegistry()
     var eq: EqEngine? = null; private set
     val bass get() = engines.values.firstOrNull()?.bass
-    val virtualizer get() = engines.values.firstOrNull()?.surround
+    internal val surround get() = engines.values.firstOrNull()?.surround
     var observer: (() -> Unit)? = null
     private val prefs by lazy { getSharedPreferences("studio", MODE_PRIVATE) }
     private val handler = Handler(Looper.getMainLooper())
@@ -37,12 +36,21 @@ class AudioService : Service(), SharedPreferences.OnSharedPreferenceChangeListen
                     observer?.invoke()
                 }
             }
+            notifySurround()
         }
     }
     private val binder = LocalBinder()
     private var error: String? = null
     private var applyError: String? = null
     private var probeLevels: IntArray? = null
+    private var lastSurroundStatus: String? = null
+    private fun notifySurround() {
+        val status = surround?.status()
+        if (status != lastSurroundStatus) {
+            lastSurroundStatus = status
+            observer?.invoke()
+        }
+    }
     private var receiverRegistered = false
     private var stoppedByUser = false
     private val receiver = object : BroadcastReceiver() {
@@ -73,6 +81,7 @@ class AudioService : Service(), SharedPreferences.OnSharedPreferenceChangeListen
         append(status())
         for ((id, effects) in engines) {
             append("\nSession $id : ${effects.eq.label}\n${effects.eq.diagnostic()}")
+            if (prefs.engineMode().surroundKey != null) append("\nSurround : ${effects.surround.status()}")
         }
     }
     // Temporary global curve for the listening test; never serialize it or alter the user's EQ.
@@ -113,19 +122,19 @@ class AudioService : Service(), SharedPreferences.OnSharedPreferenceChangeListen
         error = if (engine == null) reason else null
         if (engine == null) return false
         val bass = if (mode == EngineMode.LEGACY) runCatching { BassBoost(0, id) }.getOrNull() else null
-        val surround = if (mode == EngineMode.LEGACY) runCatching { Virtualizer(0, id) }.getOrNull() else null
+        val surround = Surround({ changed -> AndroidSurround(id, changed) }) {
+            handler.post {
+                if (engines[id]?.eq === engine) applySettings()
+            }
+        }
         val chain = Effects(engine, bass, surround, reason)
         engines[id] = chain
-        listOfNotNull(engine.nativeEffect, bass, surround).forEach { effect ->
+        listOfNotNull(engine.nativeEffect, bass).forEach { effect ->
             effect.setControlStatusListener { _, granted ->
                 handler.post {
                     if (engines[id] !== chain) return@post
                     if (granted) {
-                        when (effect) {
-                            bass -> chain.bassLevel.invalidate()
-                            surround -> chain.surroundLevel.invalidate()
-                            else -> engine.invalidate()
-                        }
+                        if (effect === bass) chain.bassLevel.invalidate() else engine.invalidate()
                         applySettings()
                     }
                     observer?.invoke()
@@ -137,7 +146,8 @@ class AudioService : Service(), SharedPreferences.OnSharedPreferenceChangeListen
     private fun updatePrimary() { eq = engines.values.firstOrNull()?.eq }
     private fun release(effects: Effects?) {
         effects ?: return
-        listOfNotNull(effects.eq.nativeEffect, effects.bass, effects.surround).forEach {
+        effects.surround.close()
+        listOfNotNull(effects.eq.nativeEffect, effects.bass).forEach {
             runCatching { it.setControlStatusListener(null) }
             runCatching { it.release() }
         }
@@ -164,13 +174,17 @@ class AudioService : Service(), SharedPreferences.OnSharedPreferenceChangeListen
     override fun onBind(intent: Intent) = binder
     override fun onSharedPreferenceChanged(sharedPreferences: SharedPreferences, key: String?) {
         if (key == "engine_mode" || key == "player_sessions") { rebuild(); return }
-        if (key == null || (key != "enabled" && key != "bass" && key != "surround" && key !in eq?.gainKeys.orEmpty())) return
+        if (key == null || (key != "enabled" && key != "bass" && key != prefs.engineMode().surroundKey &&
+                key != TV_TRIAL && key !in eq?.gainKeys.orEmpty())) return
         handler.removeCallbacks(update); handler.postDelayed(update, 16)
         if (key == "enabled") observer?.invoke()
     }
     private fun applySettings() {
         val enabled = prefs.getBoolean("enabled", true) && !stoppedByUser
         val reference = eq ?: return
+        val mode = prefs.engineMode()
+        val request = SurroundRequest.forMode(mode, enabled, probeLevels != null,
+            mode.surroundKey?.let { prefs.getInt(it, 0) } ?: 0, prefs.getBoolean(TV_TRIAL, false))
         val requested = probeLevels ?: IntArray(reference.frequencies.size) {
             prefs.getInt(reference.gainKeys[it], 0).coerceIn(reference.bandLevelRange[0].toInt(), reference.bandLevelRange[1].toInt())
         }
@@ -187,16 +201,12 @@ class AudioService : Service(), SharedPreferences.OnSharedPreferenceChangeListen
                     val wanted = enabled && strength > 0 && it.strengthSupported
                     if (it.enabled != wanted) check(it.setEnabled(wanted) == AudioEffect.SUCCESS)
                 }
-                effects.surround?.let {
-                    val strength = if (probeLevels != null) 0 else prefs.getInt("surround", 0).coerceIn(0, 1000)
-                    if (it.strengthSupported) effects.surroundLevel.apply(strength, it::setStrength)
-                    val wanted = enabled && strength > 0 && it.strengthSupported
-                    if (it.enabled != wanted) check(it.setEnabled(wanted) == AudioEffect.SUCCESS)
-                }
             } catch (e: RuntimeException) {
                 failure = "Session ${engine.session} : " + (e.message ?: "réglage refusé (${e.javaClass.simpleName})").take(96)
             }
+            effects.surround.apply(request)
         }
+        notifySurround()
         if (failure != applyError) { applyError = failure; observer?.invoke() }
         handler.removeCallbacks(settled)
         if (enabled && failure == null) handler.postDelayed(settled, 350)

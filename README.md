@@ -1,12 +1,20 @@
-# OctoEQ TV 0.4.0 — réglage indépendant des bandes
+# OctoEQ TV 0.4.1 — surround facultatif en mode Précis
 
 Application Android TV (Android 7/API 24 minimum). **Sur Mi Box, commencer par Précis, portée globale, sortie PCM stéréo.** Le moteur effectivement chargé est affiché sous le titre. L’APK ne peut pas imposer le traitement à toutes les applications.
+
+## Régler le surround en mode Précis
+
+1. Activer l’EQ, choisir **Précis** puis **Surround** en haut de l’écran. Depuis les préréglages, ↓ mène aussi au bouton **+**.
+2. Régler avec **− / +** par pas de 10 %. **Couper** remet le surround à 0 % sans toucher aux bandes. Sur un pilote à intensité fixe, **+** active et **−** désactive. Le réglage de Précis est indépendant de Compatibilité, à 0 % par défaut.
+3. **Sortie : Auto** suit le choix d’Android. Si le pilote indique « Inactif sur cette sortie » en HDMI, appuyer sur **Sortie : Auto** pour passer à **Essai TV**. OctoEQ demande d’abord un traitement pour enceintes, puis un traitement binaural prévu pour casque si le premier est refusé. Le résultat dépend du pilote. Appuyer à nouveau pour revenir à Auto.
+
+La carte affiche la consigne et, si possible, le mode et l’intensité renvoyés par Android. Sans session active, la consigne est simplement mémorisée. La spatialisation peut modifier le niveau sonore, même si l’entrée EQ est fixe. **Test volume** la suspend puis restaure le réglage. Le BassBoost matériel reste réservé au mode Compatibilité.
 
 ## Quel mode choisir ?
 
 | Moteur | Fonctionnement |
 | --- | --- |
-| **Précis** (défaut) | DynamicsProcessing, dix bandes, entrée fixe à 0 dB. Séparation améliorée des graves. |
+| **Précis** (défaut) | DynamicsProcessing, dix bandes, entrée fixe à 0 dB. Séparation améliorée des graves, surround en option. |
 | **Vidéo** | Même courbe et même niveau, fenêtre plus courte pour réduire le décalage avec l’image, au prix d’une moindre précision dans les graves. |
 | **Réserve** | Même précision, entrée fixe à −6 dB dès l’activation. À essayer si seules les crêtes fortes déclenchent une baisse. Son de départ volontairement plus faible. |
 | **Android stable** | Equalizer matériel ou logiciel selon l’appareil. Chaque bande démarre avec une atténuation fixe (jusqu’à 3 dB). Les réglages sont relatifs à cette base : +3 dB remonte une bande de −3 à 0 dB. Aucun gain natif positif. |
@@ -20,7 +28,7 @@ Les réglages Précis, Vidéo et Réserve reprennent la courbe fidèle de la 0.3
 
 - **Repli vers Equalizer** : dans la 0.3.0, le refus de DynamicsProcessing rétablissait les gains positifs de l’ancien Equalizer. Une implémentation Android LVM calcule une réduction **générale** à partir de ces gains, des basses et du surround. En Android stable, le décalage de chaque bande est constant, même à plat ; il ne suit ni le maximum ni la moyenne. Les bandes matérielles se chevauchent et la courbe de départ peut ne pas être parfaitement plate acoustiquement. Ce mode évite ce calcul pour l’EQ LVM de référence, sans garantir le fonctionnement de chaque pilote.
 - **Résolution des graves** : sur le moteur Android de référence, la fenêtre de 10 ms mélangeait notamment 62 et 125 Hz. En Précis la demande est de 50 ms. Pour ±3 dB bande par bande à 48 kHz, l’écart maximal mesuré sur les neuf autres fréquences centrales passe de 2,085 à 0,035 dB. [Méthode, code et limites](ARCHITECTURE_MODES.md). Ce test ne reproduit pas une baisse uniforme et ne mesure pas la Mi Box.
-- **Gain global** : après une modification, OctoEQ contrôle l’entrée déclarée par DynamicsProcessing, immédiatement puis après stabilisation. Si elle dérive, il rétablit uniquement sa consigne fixe. Aucun compresseur, limiteur, normalisation ni effet de basses/surround dans ces modes. Un lecteur, un téléviseur ou un ampli peuvent encore traiter les crêtes en aval. Diminuer une bande bien présente dans le morceau diminue aussi son énergie totale même si les autres restent identiques.
+- **Gain global** : après une modification, OctoEQ contrôle l’entrée déclarée par DynamicsProcessing, immédiatement puis après stabilisation. Si elle dérive, il rétablit uniquement sa consigne fixe. Pas de compresseur, limiteur, normalisation ou BassBoost dans ces modes. Le surround de Précis est indépendant et désactivé par défaut. Un lecteur, un téléviseur ou un ampli peuvent encore traiter les crêtes en aval. Diminuer une bande bien présente dans le morceau diminue aussi son énergie totale même si les autres restent identiques.
 
 ## Test volume sur la box
 
@@ -54,6 +62,7 @@ APK de test signé debug : la clé CI peut changer ; une désinstallation de l'a
 
 ## Sources primaires
 
+- [Android Virtualizer : intensité, sortie réelle et sélection du mode](https://developer.android.com/reference/android/media/audiofx/Virtualizer)
 - [Equalizer : session 0 dépréciée](https://developer.android.com/reference/android/media/audiofx/Equalizer)
 - [Annonces des sessions audio](https://developer.android.com/reference/android/media/audiofx/AudioEffect#ACTION_OPEN_AUDIO_EFFECT_CONTROL_SESSION)
 - [AOSP LVM : réduction globale liée à l’énergie des gains positifs](https://android.googlesource.com/platform/frameworks/av/+/b0bcddb/media/libeffects/lvm/wrapper/Bundle/EffectBundle.cpp#722)

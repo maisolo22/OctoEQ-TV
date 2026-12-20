@@ -7,6 +7,13 @@ enum class EngineMode(val title: String) {
     FIXED("Android stable"),
     LEGACY("Compatibilité");
 
+    // Preserve the existing compatibility profile. Never import its strength into Précis.
+    val surroundKey: String? get() = when (this) {
+        PRECISE -> "precise_surround"
+        LEGACY -> "surround"
+        else -> null
+    }
+
     companion object {
         fun from(saved: String?, faithful: Boolean): EngineMode =
             entries.firstOrNull { it.name == saved } ?: if (faithful) PRECISE else LEGACY

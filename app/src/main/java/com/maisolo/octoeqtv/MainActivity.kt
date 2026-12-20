@@ -9,7 +9,6 @@ import android.os.IBinder
 import android.os.Build
 import android.graphics.*
 import android.media.audiofx.BassBoost
-import android.media.audiofx.Virtualizer
 import android.os.Bundle
 import android.view.*
 import android.widget.*
@@ -32,7 +31,7 @@ class MainActivity : Activity() {
     private var eq: EqEngine? = null
     private var audioService: AudioService? = null
     private var bass: BassBoost? = null
-    private var virtualizer: Virtualizer? = null
+    private var refreshSurround: (() -> Unit)? = null
     private var enabled = true
     private var bandMin = -1200
     private var bandMax = 1200
@@ -56,23 +55,24 @@ class MainActivity : Activity() {
             audioService?.observer = {
                 runOnUiThread {
                     val previous = eq
-                    eq = audioService?.eq; bass = audioService?.bass; virtualizer = audioService?.virtualizer
+                    eq = audioService?.eq; bass = audioService?.bass
                     if (previous !== eq || screenMode != modeToken()) { initEffects(); buildScreen(); power.requestFocus() }
                     else if (::state.isInitialized) {
                         state.text = audioService?.status()
+                        refreshSurround?.invoke()
                         enabled = prefs.getBoolean("enabled", true)
                         power.text = if (enabled) "●  EQ ACTIVÉ" else "○  EQ DÉSACTIVÉ"
                         power.contentDescription = power.text
                     }
                 }
             }
-            eq = audioService?.eq; bass = audioService?.bass; virtualizer = audioService?.virtualizer
+            eq = audioService?.eq; bass = audioService?.bass
             enabled = prefs.getBoolean("enabled", true)
             initEffects(); buildScreen(); power.requestFocus()
         }
         override fun onServiceDisconnected(name: ComponentName) {
             listeningTest?.stop(); listeningTest = null
-            audioService = null; eq = null; bass = null; virtualizer = null
+            audioService = null; eq = null; bass = null
             initEffects(); buildScreen()
         }
     }
@@ -139,6 +139,13 @@ class MainActivity : Activity() {
         brand.addView(text("◉  OctoEQ TV", 26f, cyan).apply { setTypeface(null, Typeface.BOLD) })
         brand.addView(text("POWER YOUR SOUND", 11f, muted))
         header.addView(brand, LinearLayout.LayoutParams(0, -2, 1f))
+        val mode = prefs.engineMode()
+        val plusId = View.generateViewId()
+        val surroundShortcut = if (mode == EngineMode.PRECISE) {
+            addButton(header, "Surround") {
+                mainScroll.findViewById<Button>(plusId)?.requestFocus()
+            }
+        } else null
         power = addButton(header, if (enabled) "●  EQ ACTIVÉ" else "○  EQ DÉSACTIVÉ") {
             enabled = !prefs.getBoolean("enabled", true)
             prefs.edit().putBoolean("enabled", enabled).apply()
@@ -168,6 +175,7 @@ class MainActivity : Activity() {
         addButton(modes, "Diagnostic / aide") {
             android.app.AlertDialog.Builder(this).setTitle("Mi Box • diagnostic audio")
                 .setMessage((audioService?.diagnostic() ?: "Service non connecté") +
+                    "\n\nSurround : Auto suit la sortie. Essai TV tente les enceintes puis le mode casque. Le pilote peut refuser ou modifier le volume. 0 % retire l’effet." +
                     "\n\nPrécis : les bandes ont une meilleure séparation dans le grave. Si le son est en retard, choisir Vidéo. Si les crêtes font baisser le son, essayer Réserve : entrée constante à −6 dB, même à plat." +
                     "\n\nAndroid stable : les gains affichés sont relatifs à une courbe de départ atténuée. Le niveau de départ peut être plus bas. Compatibilité : le pilote peut réduire le niveau général." +
                     "\n\nSortie conseillée : PCM stéréo. Le mode global peut être ignoré par certaines applications. En mode lecteurs, relancer la lecture dans une application qui annonce sa session.")
@@ -202,18 +210,40 @@ class MainActivity : Activity() {
             band.nextFocusUpId = power.id
             band.nextFocusDownId = presetBox.getChildAt(i.coerceAtMost(presetBox.childCount - 1)).id
         }
-        body.addView(text(if (prefs.engineMode() != EngineMode.LEGACY) "BassBoost et surround désactivés • disponibles en mode Compatibilité" else "EFFETS SONORES — peuvent modifier la dynamique", 13f, muted))
+        refreshSurround = null
+        val surroundKey = mode.surroundKey
+        val hint = when (mode) {
+            EngineMode.PRECISE -> "Surround facultatif • 0 % : EQ seul • Le pilote peut modifier le volume"
+            EngineMode.LEGACY -> "Effets sonores • peuvent modifier le volume"
+            else -> "Surround disponible en modes Précis et Compatibilité"
+        }
+        body.addView(text(hint, 13f, muted))
         val effects = row()
         body.addView(effects)
-        effects.addView(effectPanel("BASSES", "Bass Boost", "bass", 0xff8d6bff.toInt(), runCatching { bass?.strengthSupported == true }.getOrDefault(false)) { v ->
-            // Preferences are observed by AudioService.
-        }, LinearLayout.LayoutParams(0, dp(135), 1f).apply { setMargins(dp(3), dp(3), dp(3), dp(3)) })
-        effects.addView(effectPanel("SURROUND", "Spatialisation", "surround", 0xffef48c1.toInt(), runCatching { virtualizer?.strengthSupported == true }.getOrDefault(false)) { v ->
-            // Preferences are observed by AudioService.
-        }, LinearLayout.LayoutParams(0, dp(135), 1f).apply { setMargins(dp(3), dp(3), dp(3), dp(3)) })
+        fun panelSize() = LinearLayout.LayoutParams(0, dp(150), 1f).apply { setMargins(dp(3), dp(3), dp(3), dp(3)) }
+        if (mode == EngineMode.LEGACY) {
+            val supported = runCatching { bass?.strengthSupported == true }.getOrDefault(false)
+            effects.addView(effectPanel("BASSES", "bass", 0xff8d6bff.toInt(), supported), panelSize())
+        }
+        if (surroundKey != null) {
+            val surroundPanel = effectPanel("SURROUND", surroundKey, 0xffef48c1.toInt(), true,
+                surround = true, shortcut = surroundShortcut, plusId = plusId)
+            effects.addView(surroundPanel, panelSize())
+            if (mode == EngineMode.PRECISE) {
+                for (i in 0 until presetBox.childCount) presetBox.getChildAt(i).nextFocusDownId = plusId
+            }
+        }
         val footer = row()
         outer.addView(footer)
-        addButton(footer, "↺  Réinitialiser") { applyPreset("Plat"); prefs.edit().putInt("bass", 0).putInt("surround", 0).apply(); buildScreen(); power.requestFocus() }
+        addButton(footer, "↺  Réinitialiser") {
+            applyPreset("Plat")
+            val reset = prefs.edit()
+            if (mode == EngineMode.LEGACY) reset.putInt("bass", 0)
+            if (mode == EngineMode.PRECISE) reset.remove(TV_TRIAL)
+            surroundKey?.let { reset.putInt(it, 0) }
+            reset.apply()
+            buildScreen(); power.requestFocus()
+        }
         addButton(footer, "■  Arrêter le service") { prefs.edit().putBoolean("enabled", false).apply(); stopService(Intent(this, AudioService::class.java)); finish() }
         footer.addView(text("Sauvegarde automatique • Retour : écran fermé, service maintenu", 12f, muted))
     }
@@ -222,7 +252,7 @@ class MainActivity : Activity() {
         val modes = EngineMode.entries
         val choices = modes.map { mode ->
             val detail = when (mode) {
-                EngineMode.PRECISE -> "Graves séparés, entrée 0 dB"
+                EngineMode.PRECISE -> "Entrée 0 dB, surround facultatif"
                 EngineMode.VIDEO -> "Retard réduit, entrée 0 dB"
                 EngineMode.SAFE -> "Entrée fixe −6 dB, pour les crêtes"
                 EngineMode.FIXED -> "Gains relatifs, base atténuée"
@@ -245,7 +275,7 @@ class MainActivity : Activity() {
             return
         }
         android.app.AlertDialog.Builder(this).setTitle("Test du volume • 18 secondes")
-            .setMessage("Mets la musique en pause. Un son doux à 1 kHz doit rester stable quand les graves montent et descendent. Il doit baisser à la dernière étape. Les réglages sont restaurés à la fin.")
+            .setMessage("Mets la musique en pause. Un son doux à 1 kHz doit rester stable quand les graves montent et descendent. Il doit baisser à la dernière étape. Surround suspendu. Les réglages sont restaurés à la fin.")
             .setPositiveButton("Écouter") { _, _ ->
                 listeningTest = ListeningTest(this, service, engine).also { it.start() }
             }.setNegativeButton("Annuler", null).show()
@@ -300,30 +330,71 @@ class MainActivity : Activity() {
         Toast.makeText(this, "Profil : $name", Toast.LENGTH_SHORT).show()
     }
 
-    private fun effectPanel(title: String, subtitle: String, key: String, color: Int, available: Boolean, apply: (Int) -> Unit): LinearLayout {
-        val p = column().apply { background = background(panel); setPadding(dp(12), dp(8), dp(12), dp(8)) }
+    private fun effectPanel(title: String, key: String, color: Int, available: Boolean,
+                            surround: Boolean = false, shortcut: Button? = null,
+                            plusId: Int = View.generateViewId()): LinearLayout {
+        val p = column().apply { background = background(panel); setPadding(dp(12), dp(6), dp(12), dp(6)) }
         p.addView(text(title, 17f, color).apply { setTypeface(null, Typeface.BOLD) })
-        p.addView(text(if (available) subtitle else "Non pris en charge", 12f, muted))
+        val info = text("", 13f, muted)
+        p.addView(info)
         val controls = row()
         p.addView(controls)
-        val display = text("", 18f)
-        var value = prefs.getInt(key, 0).coerceIn(0, 1000)
-        fun update() { display.text = "${value / 10} %" }
-        update()
-        addButton(controls, "−") {
-            value = (value - 100).coerceAtLeast(0)
-            prefs.edit().putInt(key, value).apply()
-            if (enabled) apply(value)
+        val display = text("", 18f).apply { gravity = Gravity.CENTER }
+        fun value() = prefs.getInt(key, 0).coerceIn(0, 1000)
+        fun fixed() = surround && audioService?.surround?.fixed == true
+        fun update() {
+            display.text = when {
+                !available -> "—"
+                fixed() && value() > 0 -> "Fixe"
+                else -> "${value() / 10} %"
+            }
+            info.text = when {
+                surround && eq == null -> "Réglage mémorisé • en attente du moteur audio"
+                !available -> "Non pris en charge"
+                !surround -> "Bass Boost"
+                !prefs.getBoolean("enabled", true) -> "En pause • EQ désactivé"
+                value() == 0 -> "Désactivé • touche + pour activer"
+                else -> audioService?.surround?.status() ?: "En attente"
+            }
+        }
+        fun adjust(delta: Int) {
+            val next = if (fixed()) (if (delta > 0) 1000 else 0) else (value() + delta).coerceIn(0, 1000)
+            prefs.edit().putInt(key, next).apply()
             update()
-        }.isEnabled = available
+        }
+        addButton(controls, "−") { adjust(-100) }.apply {
+            isEnabled = available
+            contentDescription = "Diminuer : $title"
+        }
         controls.addView(display, LinearLayout.LayoutParams(0, -2, 1f))
-        addButton(controls, "+") {
-            value = (value + 100).coerceAtMost(1000)
-            prefs.edit().putInt(key, value).apply()
-            if (enabled) apply(value)
-            update()
-        }.isEnabled = available
+        addButton(controls, "+") { adjust(100) }.apply {
+            id = plusId
+            isEnabled = available
+            contentDescription = "Augmenter : $title"
+        }
+        if (shortcut != null) {
+            fun trialTitle() = if (prefs.getBoolean(TV_TRIAL, false)) "Sortie : Essai TV" else "Sortie : Auto"
+            lateinit var route: Button
+            route = addButton(controls, trialTitle()) {
+                prefs.edit().putBoolean(TV_TRIAL, !prefs.getBoolean(TV_TRIAL, false)).apply()
+                route.text = trialTitle()
+                update()
+            }
+            route.isEnabled = available
+            shortcut.contentDescription = "Régler le surround"
+            addButton(controls, "Couper") {
+                prefs.edit().putInt(key, 0).apply()
+                update()
+            }.apply { isEnabled = available; contentDescription = "Couper le surround" }
+        }
+        if (surround) refreshSurround = ::update
+        update()
         return p
+    }
+
+    override fun onResume() {
+        super.onResume()
+        refreshSurround?.invoke()
     }
 
     override fun onPause() {
